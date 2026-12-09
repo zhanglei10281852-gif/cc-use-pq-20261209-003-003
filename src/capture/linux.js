@@ -1,7 +1,7 @@
 import { open, readlink, stat } from 'node:fs/promises';
 import { codeAt } from '../binary/inventory.js';
 import { coveringMapping, locateFrame, locateImages, locateProvider, parseMaps } from '../binary/maps.js';
-import { contextualError, need } from '../error.js';
+import { contextualError, need, TraceError } from '../error.js';
 import { decodeFrame, FRAME_SIZE, interpretSample } from '../evidence/frame.js';
 
 const MAP_BUDGET = 524_288;
@@ -37,8 +37,7 @@ async function readMemory(handle, address, width) {
   return bytes;
 }
 
-async function verifyProvider(memory, frame, maps, images) {
-  const { pointer } = decodeFrame(frame);
+async function verifyProvider(memory, pointer, maps, images) {
   const provider = locateProvider(images, pointer);
   const image = images.find(({ role }) => role === provider.role);
   const expected = codeAt(image, provider.relative);
@@ -84,30 +83,44 @@ export function childObserver(child, bench, artifacts) {
     birth = currentBirth;
   }
 
-  return async (phase) => {
+  async function probe(phase, { signal = 'HOLD ' + phase, live = false, frameSize = FRAME_SIZE,
+    frameSymbol = 'live_state', decode = decodeFrame, describe = interpretSample }) {
+    await examineIdentity();
+    const firstMaps = await readBounded(proc + '/maps', MAP_BUDGET);
+    const maps = parseMaps(firstMaps);
+    const images = locateImages(maps, artifacts);
+    const controller = images.find(({ role }) => role === 'controller');
+    const frame = locateFrame(controller, maps, frameSize, frameSymbol);
+    const memory = await open(proc + '/mem', 'r');
+    let bytes;
+    let entry;
     try {
-      await examineIdentity();
-      const firstMaps = await readBounded(proc + '/maps', MAP_BUDGET);
-      const maps = parseMaps(firstMaps);
-      const images = locateImages(maps, artifacts);
-      const controller = images.find(({ role }) => role === 'controller');
-      const frame = locateFrame(controller, maps, FRAME_SIZE);
-      const memory = await open(proc + '/mem', 'r');
-      let bytes;
-      let entry;
-      try {
-        bytes = await readMemory(memory, frame.address, FRAME_SIZE);
-        entry = await verifyProvider(memory, bytes, maps, images);
-        const repeat = await readMemory(memory, frame.address, FRAME_SIZE);
-        need(bytes.equals(repeat), 'CAPTURE', 'Controller changed while the checkpoint was held');
-      } finally {
-        await memory.close();
-      }
-      const lastMaps = await readBounded(proc + '/maps', MAP_BUDGET);
-      need(firstMaps === lastMaps, 'CAPTURE', 'Process mappings changed during the checkpoint');
-      await examineIdentity();
-      return interpretSample({ bytes, phase, images, frame, entry });
+      bytes = await readMemory(memory, frame.address, frameSize);
+      const { pointer } = decode(bytes);
+      entry = await verifyProvider(memory, pointer, maps, images);
+      const repeat = await readMemory(memory, frame.address, frameSize);
+      // A live control loop republishes on every tick, so the frame is only
+      // reliable when the same complete bytes are seen twice around the
+      // provider check.  A held checkpoint must always satisfy this.
+      need(bytes.equals(repeat), live ? 'FRAME' : 'CAPTURE',
+        'Controller changed between two reads of the frame');
+    } finally {
+      await memory.close();
+    }
+    const lastMaps = await readBounded(proc + '/maps', MAP_BUDGET);
+    need(firstMaps === lastMaps, 'CAPTURE', 'Process mappings changed during the checkpoint');
+    await examineIdentity();
+    return describe({ bytes, phase, images, frame, entry, signal });
+  }
+
+  return async (phase, options = {}) => {
+    try {
+      return await probe(phase, options);
     } catch (error) {
+      if (child.exitCode !== null || child.signalCode !== null ||
+          error.cause?.code === 'ENOENT' || error.code === 'ENOENT') {
+        throw new TraceError('ENDED', 'Controller ended during the observation', { cause: error });
+      }
       throw contextualError('CAPTURE', 'Could not observe controller phase ' + phase, error);
     }
   };

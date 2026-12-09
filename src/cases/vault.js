@@ -1,36 +1,14 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { contextualError, exactKeys, identifier, need, TraceError, whole } from '../error.js';
 import { assess } from '../evidence/verdict.js';
+import { canonical, checksum, validateTime } from './seal.js';
 
 const SCHEMA = 'vent-trace/case-1';
 const MAX_BYTES = 131_072;
 const CASE_SUFFIX = '.json';
-
-function ordered(value) {
-  if (Array.isArray(value)) return value.map(ordered);
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, ordered(value[key])]));
-  }
-  return value;
-}
-
-function canonical(value) {
-  return JSON.stringify(ordered(value));
-}
-
-function checksum(body) {
-  return createHash('sha256').update(canonical(body)).digest('hex');
-}
-
-function validateTime(time) {
-  need(typeof time === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(time),
-    'EVIDENCE', 'Invalid archive timestamp');
-  const parsed = new Date(time);
-  need(Number.isFinite(parsed.getTime()) && parsed.toISOString() === time, 'EVIDENCE', 'Invalid archive timestamp');
-}
 
 function validateBody(body, expectedId) {
   exactKeys(body, ['schema', 'id', 'site', 'condition', 'recordedAt', 'capture', 'verdict'], 'case', 'EVIDENCE');

@@ -1,3 +1,4 @@
+import { WATCH_POLICY, validateObservation } from './watch.js';
 import { checkCondition } from '../capture/session.js';
 import { exactKeys, need } from '../error.js';
 import { validateSample } from './frame.js';
@@ -67,6 +68,29 @@ export function assess(capture, site, condition) {
   compareRule(settled, RULES[condition], INSTALLATIONS[site][condition], concerns);
   return {
     policy: 'vent-commissioning/1',
+    outcome: concerns.length ? 'review' : condition === 'blocked' ? 'expected-reserve' : 'accepted',
+    concerns,
+  };
+}
+
+/*
+ * A field observation is a single complete control instant captured from a
+ * running controller.  It is judged by the same settled rule and site
+ * thresholds as a checkpoint trial, but it is not a complete trial: it does
+ * not carry the opening checkpoint, so it can corroborate a switching event
+ * while daily acceptance still needs the full stopped-bench trial.  An
+ * observation that cannot be proven reliable is retryable (UNRELIABLE) or
+ * ended (ENDED) and is never archived as evidence.
+ */
+export function assessObservation(observation, site, condition) {
+  checkSite(site);
+  checkCondition(condition);
+  validateObservation(observation, WATCH_POLICY);
+  const concerns = [];
+  compareRule(observation.instant, RULES[condition], INSTALLATIONS[site][condition], concerns);
+  return {
+    policy: 'vent-observation/1',
+    basis: 'single-complete-control-instant',
     outcome: concerns.length ? 'review' : condition === 'blocked' ? 'expected-reserve' : 'accepted',
     concerns,
   };

@@ -107,8 +107,8 @@ export function coveringMapping(mappings, address, size, permission) {
   return mapping;
 }
 
-export function locateFrame(image, maps, frameSize) {
-  const symbol = symbolByName(image.elf, 'live_state', 'object');
+export function locateFrame(image, maps, frameSize, frameSymbol = 'live_state') {
+  const symbol = symbolByName(image.elf, frameSymbol, 'object');
   const width = BigInt(frameSize);
   need(symbol.size === width, 'SYMBOL', 'Commissioning frame width disagrees with ELF symbol');
   const address = image.bias + symbol.address;
